@@ -1,9 +1,5 @@
-﻿using System;
+﻿using System.Collections.Generic;
 using EntityStates;
-using HarmonyLib;
-using Mono.Cecil.Cil;
-using MonoMod.Cil;
-using R2API.Utils;
 using RoR2;
 using RoR2.Projectile;
 using UnityEngine;
@@ -14,29 +10,65 @@ namespace AdvancedPrediction.Prediction
     {
         internal const float zero = 0.00001f;
 
+        // Projectiles aimed further than this from the target (fired up, sideways, in rings) are left alone.
+        private const float maxAimAngle = 30f;
+
+        // States that already lead their projectiles with their own predictor; leading them again would overshoot.
+        private static readonly HashSet<string> selfLeadingStates =
+        [
+            // vanilla
+            "EntityStates.ChampRushReaper.BrambleStormState",
+            "EntityStates.ChampRushReaper.FireBrambles",
+            "EntityStates.DefectiveUnit.DenialProjectile",
+            "EntityStates.Scorchling.ScorchlingLavaBomb",
+            "EntityStates.TitanMonster.FireFist",
+            // Ancient Wisp, Direseeker
+            "EntityStates.MoffeinAncientWispSkills.FireBarrage",
+            "DireseekerMod.States.FireUltraFireball",
+            // Enemies Returns
+            "EnemiesReturns.ModdedEntityStates.ContactLight.Providence.P2.Utility.FireClones",
+            "EnemiesReturns.ModdedEntityStates.ContactLight.Providence.P3.Utility.FireClones",
+            "EnemiesReturns.ModdedEntityStates.Ifrit.Hellzone.FireHellzoneFire",
+            "EnemiesReturns.ModdedEntityStates.LynxTribe.Archer.FireArrow",
+            // Forces of Petrichor (ExoMechs.Lead, Monster.Lob)
+            "ForcesOfPetrichorV.Enemies.AresGauss",
+            "ForcesOfPetrichorV.Enemies.AresLaser",
+            "ForcesOfPetrichorV.Enemies.AresPlasma",
+            "ForcesOfPetrichorV.Enemies.AresPulse",
+            "ForcesOfPetrichorV.Enemies.AresTesla",
+            "ForcesOfPetrichorV.Enemies.ArtemisShotgun",
+            "ForcesOfPetrichorV.Enemies.ThanatosState",
+            "ForcesOfPetrichorV.Enemies.TwinShot",
+            "ForcesOfPetrichorV.Enemies.DirtClods",
+            "ForcesOfPetrichorV.Enemies.FlupSpit",
+            "ForcesOfPetrichorV.Enemies.InfantThrow",
+            "ForcesOfPetrichorV.Enemies.MimicThrow",
+            "ForcesOfPetrichorV.Enemies.MushrumShoot",
+            "ForcesOfPetrichorV.Enemies.NestLob",
+            "ForcesOfPetrichorV.Enemies.OrnithopterBomb",
+            "ForcesOfPetrichorV.Enemies.PrimalSpit",
+            "ForcesOfPetrichorV.Enemies.PyrteguSpit",
+            "ForcesOfPetrichorV.Enemies.SandThrow",
+            "ForcesOfPetrichorV.Enemies.SiblingVolley",
+            "ForcesOfPetrichorV.Enemies.SolusBombard",
+            "ForcesOfPetrichorV.Enemies.SquireThrow",
+            "ForcesOfPetrichorV.Enemies.ThrasherThrow",
+            "ForcesOfPetrichorV.Enemies.TritonMortar",
+            "ForcesOfPetrichorV.Enemies.WormPods",
+            "ForcesOfPetrichorV.States.BruiserSpit",
+            // Gorp, Sandswept, Steel Mechorilla
+            "GorpMod.Characters.Enemies.Gorp.States.GorpMortarAttack",
+            "Sandswept.Enemies.DeltaConstruct.FireBolts",
+            "SteelMechorilla.SkillStates.Mechorilla.Cannon.FireBlasts",
+        ];
+
+        // Mods calling PredictAimray already lead their shots, so PredictProjectile skips that body for the rest of the physics step.
+        private static CharacterBody lastCallerBody;
+        private static float lastCallerTime = -1f;
+
         /// <summary>
-        /// aimRay must be on the stack before calling this!
+        /// For mods that predict their own aim ray. Projectiles fired through ProjectileManager are predicted automatically.
         /// </summary>
-        /// <param name="c"></param>
-        /// <param name="type"></param>
-        internal static void EmitPredictAimray<T>(this ILCursor c, string prefabName = "projectilePrefab")
-        {
-            //this.characterbody
-            c.Emit(OpCodes.Ldarg_0);
-            c.Emit(OpCodes.Call, AccessTools.PropertyGetter(typeof(EntityState), nameof(EntityState.characterBody)));
-
-            // this.projectilePrefab
-            // - or -
-            // {TYPE}.projectilePrefab
-            var fieldInfo = AccessTools.Field(typeof(T), prefabName);
-            if (!fieldInfo.IsStatic) c.Emit(OpCodes.Ldarg_0);
-            if (!fieldInfo.IsStatic) c.Emit(OpCodes.Ldfld, fieldInfo);
-            else c.Emit(OpCodes.Ldsfld, fieldInfo);
-
-            // Utils.PredictAimRay(aimRay, characterBody, projectilePrefab);
-            c.Emit(OpCodes.Call, typeof(PredictionUtils).GetMethodCached(nameof(PredictAimray)));
-        }
-
         public static Ray PredictAimray(Ray aimRay, CharacterBody body, GameObject projectilePrefab)
         {
             if (!AdvPredictionConfig.enablePrediction.Value || !body || !body.master || !projectilePrefab)
@@ -46,6 +78,51 @@ namespace AdvancedPrediction.Prediction
             if (!targetBody)
                 return aimRay;
 
+            lastCallerBody = body;
+            lastCallerTime = Time.fixedTime;
+            return Predict(aimRay, body, targetBody, GetProjectileSpeed(projectilePrefab));
+        }
+
+        internal static void PredictProjectile(ref FireProjectileInfo fireProjectileInfo)
+        {
+            if (!AdvPredictionConfig.enablePrediction.Value || !fireProjectileInfo.owner || !fireProjectileInfo.projectilePrefab
+                || !fireProjectileInfo.owner.TryGetComponent<CharacterBody>(out var body) || !body.master)
+                return;
+
+            if (body == lastCallerBody && Time.fixedTime == lastCallerTime)
+                return;
+
+            var targetBody = GetAimTargetBody(body);
+            if (!targetBody)
+                return;
+
+            var toTarget = targetBody.transform.position - fireProjectileInfo.position;
+            if (Vector3.Angle(fireProjectileInfo.rotation * Vector3.forward, toTarget) > maxAimAngle)
+                return;
+
+            // A gravity projectile fired with an explicit speed is a lob computed to land on a point (Trajectory math); a straight-line lead would make it miss.
+            if (fireProjectileInfo.useSpeedOverride && fireProjectileInfo.projectilePrefab.TryGetComponent<Rigidbody>(out var rigidbody) && rigidbody.useGravity)
+                return;
+
+            // Base types too: some listed states are abstract (ThanatosState).
+            foreach (var stateMachine in body.GetComponents<EntityStateMachine>())
+            {
+                for (var type = stateMachine.state?.GetType(); type != null; type = type.BaseType)
+                {
+                    if (selfLeadingStates.Contains(type.FullName))
+                        return;
+                }
+            }
+
+            var speed = fireProjectileInfo.useSpeedOverride ? fireProjectileInfo.speedOverride : GetProjectileSpeed(fireProjectileInfo.projectilePrefab);
+            var predicted = Predict(new Ray(fireProjectileInfo.position, toTarget), body, targetBody, speed);
+
+            // Rotate by the lead rather than replacing the direction, so spreads and fans keep their shape.
+            fireProjectileInfo.rotation = Quaternion.FromToRotation(toTarget, predicted.direction) * fireProjectileInfo.rotation;
+        }
+
+        private static float GetProjectileSpeed(GameObject projectilePrefab)
+        {
             var projectileSpeed = 0f;
             if (projectilePrefab.TryGetComponent<ProjectileSimple>(out var ps))
                 projectileSpeed = ps.desiredForwardSpeed;
@@ -53,6 +130,11 @@ namespace AdvancedPrediction.Prediction
             if (projectilePrefab.TryGetComponent<ProjectileCharacterController>(out var pcc))
                 projectileSpeed = pcc.velocity;
 
+            return projectileSpeed;
+        }
+
+        private static Ray Predict(Ray aimRay, CharacterBody body, CharacterBody targetBody, float projectileSpeed)
+        {
             if (body.teamComponent.teamIndex != TeamIndex.Player)
                 AdvPredictionPlugin.GetProjectileSpeedModifiers(ref projectileSpeed);
 
