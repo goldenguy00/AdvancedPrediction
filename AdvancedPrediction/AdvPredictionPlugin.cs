@@ -13,8 +13,6 @@ using RoR2;
 
 namespace AdvancedPrediction
 {
-    [BepInDependency("com.phreel.TitansOfTheRiftSOTV", BepInDependency.DependencyFlags.SoftDependency)]
-    [BepInDependency("com.score.EnemiesPlusPlus", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency("com.rune580.riskofoptions", BepInDependency.DependencyFlags.SoftDependency)]
     [BepInPlugin(PluginGUID, PluginName, PluginVersion)]
     public class AdvPredictionPlugin : BaseUnityPlugin
@@ -29,8 +27,6 @@ namespace AdvancedPrediction
         public static bool RooInstalled => Chainloader.PluginInfos.ContainsKey("com.rune580.riskofoptions");
         public static bool InfernoInstalled => Chainloader.PluginInfos.ContainsKey("HIFU.Inferno");
         public static bool RiskyArtifactsInstalled => Chainloader.PluginInfos.ContainsKey("com.Moffein.RiskyArtifacts");
-        public static bool LeagueOfLiteralGays => Chainloader.PluginInfos.ContainsKey("com.phreel.TitansOfTheRiftSOTV");
-        public static bool EnemiesPlusInstalled => Chainloader.PluginInfos.ContainsKey("com.score.EnemiesPlusPlus");
 
         public void Awake()
         {
@@ -39,7 +35,6 @@ namespace AdvancedPrediction
             AdvPredictionConfig.Init(Config);
 
             PredictionHooks.Init();
-            HarmonyHooks.Init();
         }
 
 

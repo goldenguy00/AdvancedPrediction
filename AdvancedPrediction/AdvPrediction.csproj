@@ -25,14 +25,8 @@
   </ItemGroup>
 	
   <ItemGroup>
-    <Reference Include="EnemiesPlus">
-      <HintPath>..\..\EnemiesPlusPlus\Release\EnemiesPlus.dll</HintPath>
-    </Reference>
     <Reference Include="Inferno">
       <HintPath>..\..\SharedRef\Inferno.dll</HintPath>
-    </Reference>
-    <Reference Include="RiftTitansMod">
-      <HintPath>..\..\SharedRef\RiftTitansMod.dll</HintPath>
     </Reference>
     <Reference Include="Risky_Artifacts">
       <HintPath>..\..\SharedRef\Risky_Artifacts.dll</HintPath>
